@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -33,12 +33,31 @@ def create_app() -> FastAPI:
 
     # Serve built Vite/SPA frontend from frontend/dist when present;
     # otherwise fall back to Jinja2 dashboard if templates/ exists.
-    if settings.frontend_dist_dir.exists():
-        application.mount(
-            "/",
-            StaticFiles(directory=str(settings.frontend_dist_dir), html=True),
-            name="frontend",
-        )
+    dist_dir = settings.frontend_dist_dir
+    dist_index = dist_dir / "index.html"
+    dist_assets = dist_dir / "assets"
+
+    if dist_dir.exists() and dist_index.exists():
+        if dist_assets.exists():
+            application.mount(
+                "/assets",
+                StaticFiles(directory=str(dist_assets)),
+                name="frontend-assets",
+            )
+
+        @application.get("/", include_in_schema=False)
+        async def serve_spa_root() -> FileResponse:
+            return FileResponse(str(dist_index))
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api"):
+                raise HTTPException(status_code=404, detail="API endpoint not found.")
+            candidate = dist_dir / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(str(candidate))
+            return FileResponse(str(dist_index))
+
     elif settings.templates_dir.exists() and (settings.templates_dir / "index.html").exists():
         if settings.static_dir.exists():
             application.mount(

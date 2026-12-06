@@ -2,9 +2,11 @@ fastapi
 uvicorn[standard]
 gunicorn
 pydantic
+pydantic-settings
 scikit-learn
 joblib
 pandas
 numpy
 httpx
 cachetools
+jinja2
