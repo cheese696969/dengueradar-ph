@@ -55,3 +55,18 @@ export function predictByCoords(payload) {
 export function getBarangayDeck(adm3Pcode) {
   return request(`/cities/${encodeURIComponent(adm3Pcode)}/barangay-deck`);
 }
+
+
+export function optimizeDispatch(adm3Pcode, availableTeams) {
+  return request(`/cities/${encodeURIComponent(adm3Pcode)}/optimize-dispatch`, {
+    method: "POST",
+    body: JSON.stringify({
+      adm3_pcode: adm3Pcode,
+      available_teams: availableTeams,
+    }),
+  });
+}
+
+export function getDiagnostics() {
+  return request("/diagnostics");
+}

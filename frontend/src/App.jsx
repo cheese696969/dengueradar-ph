@@ -1,14 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, CloudRain } from "lucide-react";
 import {
   getBarangayDeck,
+  getDiagnostics,
   getHealth,
   getLocations,
+  optimizeDispatch,
   predictByCoords,
   predictByPcode,
 } from "./api/client";
-import { DossierPlaceholders } from "./components/DossierPlaceholders";
+import { EpidemiologicalDossier } from "./components/EpidemiologicalDossier";
 import { MapExplorer } from "./components/MapExplorer";
+import { MethodologyAndValidation } from "./components/MethodologyAndValidation";
+
+const DEFAULT_DELTAS = {
+  rainfall_delta_pct: 0,
+  temp_delta_c: 0,
+  humidity_delta_pct: 0,
+};
 
 function getMonsoonContext(anchorDateStr) {
   if (!anchorDateStr) return "Monsoon: --";
@@ -18,53 +27,97 @@ function getMonsoonContext(anchorDateStr) {
   return "Dry / Inter-Monsoon Transition";
 }
 
+function haversineApproxKm(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 export default function App() {
   const [health, setHealth] = useState(null);
+  const [diagnostics, setDiagnostics] = useState(null);
   const [cities, setCities] = useState([]);
   const [barangays, setBarangays] = useState([]);
   const [selectedCity, setSelectedCity] = useState("");
   const [selectedBarangay, setSelectedBarangay] = useState("");
   const [barangayDeck, setBarangayDeck] = useState(null);
   const [prediction, setPrediction] = useState(null);
+
+  const [lastPinCoords, setLastPinCoords] = useState(null);
+  const [whatIfDeltas, setWhatIfDeltas] = useState(DEFAULT_DELTAS);
+
+  const [teamsCount, setTeamsCount] = useState(5);
+  const [dispatchData, setDispatchData] = useState(null);
+  const [loadingDispatch, setLoadingDispatch] = useState(false);
+
   const [loadingMap, setLoadingMap] = useState(false);
   const [loadingPrediction, setLoadingPrediction] = useState(false);
   const [error, setError] = useState("");
 
-  const loadCityBundle = useCallback(async (adm3Pcode, autoPredict = true) => {
-    setError("");
-    setSelectedCity(adm3Pcode);
-    setSelectedBarangay("");
-    setLoadingMap(true);
-    if (autoPredict) setLoadingPrediction(true);
-
+  const runDispatch = useCallback(async (adm3Pcode, teams = 5) => {
+    if (!adm3Pcode) return;
+    setLoadingDispatch(true);
     try {
-      const [locRes, deckRes, predRes] = await Promise.all([
-        getLocations(adm3Pcode),
-        getBarangayDeck(adm3Pcode),
-        autoPredict ? predictByPcode({ pcode: adm3Pcode }) : Promise.resolve(null),
-      ]);
-      setBarangays(locRes.barangays || []);
-      setBarangayDeck(deckRes);
-      if (predRes) setPrediction(predRes);
+      const res = await optimizeDispatch(adm3Pcode, teams);
+      setDispatchData(res);
     } catch (err) {
-      setError(err.message || "Failed to load city surveillance data.");
+      setError(err.message || "Failed to optimize 4S dispatch.");
     } finally {
-      setLoadingMap(false);
-      if (autoPredict) setLoadingPrediction(false);
+      setLoadingDispatch(false);
     }
   }, []);
+
+  const loadCityBundle = useCallback(
+    async (adm3Pcode, autoPredict = true, teams = 5) => {
+      setError("");
+      setSelectedCity(adm3Pcode);
+      setSelectedBarangay("");
+      setLastPinCoords(null);
+      setWhatIfDeltas(DEFAULT_DELTAS);
+      setLoadingMap(true);
+      if (autoPredict) setLoadingPrediction(true);
+
+      try {
+        const [locRes, deckRes, predRes, dispRes] = await Promise.all([
+          getLocations(adm3Pcode),
+          getBarangayDeck(adm3Pcode),
+          autoPredict ? predictByPcode({ pcode: adm3Pcode }) : Promise.resolve(null),
+          optimizeDispatch(adm3Pcode, teams),
+        ]);
+        setBarangays(locRes.barangays || []);
+        setBarangayDeck(deckRes);
+        setDispatchData(dispRes);
+        if (predRes) setPrediction(predRes);
+      } catch (err) {
+        setError(err.message || "Failed to load city surveillance data.");
+      } finally {
+        setLoadingMap(false);
+        if (autoPredict) setLoadingPrediction(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     async function init() {
       try {
-        const [healthRes, locRes] = await Promise.all([getHealth(), getLocations()]);
+        const [healthRes, locRes, diagRes] = await Promise.all([
+          getHealth(),
+          getLocations(),
+          getDiagnostics(),
+        ]);
         setHealth(healthRes);
+        setDiagnostics(diagRes);
         const cityList = locRes.cities || [];
         setCities(cityList);
         if (cityList.length > 0) {
           const defaultCity =
             cityList.find((c) => c.adm3_pcode === "PH137503000") || cityList[0];
-          await loadCityBundle(defaultCity.adm3_pcode, true);
+          await loadCityBundle(defaultCity.adm3_pcode, true, 5);
         }
       } catch (err) {
         setError(err.message || "Unable to connect to DengueRadar PH API.");
@@ -75,12 +128,14 @@ export default function App() {
 
   const handleSelectCity = (adm3Pcode) => {
     if (!adm3Pcode) return;
-    loadCityBundle(adm3Pcode, true);
+    loadCityBundle(adm3Pcode, true, teamsCount);
   };
 
   const handleSelectBarangay = async (adm4Pcode) => {
     setError("");
     setSelectedBarangay(adm4Pcode);
+    setLastPinCoords(null);
+    setWhatIfDeltas(DEFAULT_DELTAS);
     const targetPcode = adm4Pcode || selectedCity;
     if (!targetPcode) return;
 
@@ -97,20 +152,23 @@ export default function App() {
 
   const handlePinDrop = async ({ lat, lon, label }) => {
     setError("");
+    setWhatIfDeltas(DEFAULT_DELTAS);
     setLoadingPrediction(true);
     try {
       const pred = await predictByCoords({ lat, lon, label });
       setPrediction(pred);
 
       if (!pred.is_weather_only_estimate && pred.adm3_pcode) {
+        setLastPinCoords(null);
         if (pred.adm3_pcode !== selectedCity) {
-          await loadCityBundle(pred.adm3_pcode, false);
+          await loadCityBundle(pred.adm3_pcode, false, teamsCount);
         }
         if (pred.adm4_pcode) {
           setSelectedBarangay(pred.adm4_pcode);
         }
       } else {
         setSelectedBarangay("");
+        setLastPinCoords({ lat, lon, label });
       }
     } catch (err) {
       setError(err.message || "Coordinate prediction failed.");
@@ -118,6 +176,139 @@ export default function App() {
       setLoadingPrediction(false);
     }
   };
+
+  const handleRunWhatIf = async () => {
+    if (!prediction) return;
+    setError("");
+    setLoadingPrediction(true);
+    try {
+      let pred;
+      if (prediction.is_weather_only_estimate && lastPinCoords) {
+        pred = await predictByCoords({
+          lat: lastPinCoords.lat,
+          lon: lastPinCoords.lon,
+          label: lastPinCoords.label,
+          ...whatIfDeltas,
+        });
+      } else {
+        const targetPcode = prediction.pcode || selectedBarangay || selectedCity;
+        pred = await predictByPcode({
+          pcode: targetPcode,
+          ...whatIfDeltas,
+        });
+      }
+      setPrediction(pred);
+    } catch (err) {
+      setError(err.message || "Stress test simulation failed.");
+    } finally {
+      setLoadingPrediction(false);
+    }
+  };
+
+  const handleResetWhatIf = async () => {
+    setWhatIfDeltas(DEFAULT_DELTAS);
+    if (!prediction) return;
+    setError("");
+    setLoadingPrediction(true);
+    try {
+      let pred;
+      if (prediction.is_weather_only_estimate && lastPinCoords) {
+        pred = await predictByCoords({
+          lat: lastPinCoords.lat,
+          lon: lastPinCoords.lon,
+          label: lastPinCoords.label,
+          ...DEFAULT_DELTAS,
+        });
+      } else {
+        const targetPcode = prediction.pcode || selectedBarangay || selectedCity;
+        pred = await predictByPcode({
+          pcode: targetPcode,
+          ...DEFAULT_DELTAS,
+        });
+      }
+      setPrediction(pred);
+    } catch (err) {
+      setError(err.message || "Failed to reset live telemetry.");
+    } finally {
+      setLoadingPrediction(false);
+    }
+  };
+
+  const handleExportDispatchCsv = () => {
+    if (!dispatchData?.dispatches?.length) return;
+    const headers = [
+      "rank",
+      "adm3_pcode",
+      "adm3_en",
+      "adm4_pcode",
+      "adm4_en",
+      "risk_tier",
+      "priority_score",
+      "outbreak_probability_pct",
+      "surge_ratio",
+      "pop_count_total",
+      "pop_density",
+      "google_bldgs_density",
+      "recommended_action",
+    ];
+    const rows = [headers.join(",")];
+    for (const d of dispatchData.dispatches) {
+      const vals = [
+        d.rank,
+        dispatchData.adm3_pcode,
+        dispatchData.adm3_en,
+        d.adm4_pcode,
+        d.adm4_en,
+        d.risk_tier,
+        d.priority_score,
+        d.outbreak_probability_pct,
+        d.surge_ratio,
+        d.pop_count_total,
+        d.pop_density,
+        d.google_bldgs_density,
+        d.recommended_action,
+      ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
+      rows.push(vals.join(","));
+    }
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `dengueradar_dispatch_${dispatchData.adm3_pcode}_${dispatchData.anchor_date}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const selectedCityObj = useMemo(
+    () => cities.find((c) => c.adm3_pcode === selectedCity) || null,
+    [cities, selectedCity]
+  );
+
+  const selectedBarangayObj = useMemo(
+    () => barangays.find((b) => b.adm4_pcode === selectedBarangay) || null,
+    [barangays, selectedBarangay]
+  );
+
+  const nearestCityObj = useMemo(() => {
+    if (!prediction?.is_weather_only_estimate || cities.length === 0) return null;
+    let best = cities[0];
+    let bestDist = Infinity;
+    for (const c of cities) {
+      const d = haversineApproxKm(
+        prediction.resolved_lat,
+        prediction.resolved_lon,
+        c.centroid_lat,
+        c.centroid_lon
+      );
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    return best;
+  }, [prediction, cities]);
 
   const anchorDate = prediction?.weather_summary?.anchor_date || barangayDeck?.anchor_date || "";
 
@@ -161,7 +352,7 @@ export default function App() {
       </header>
 
       {/* Main Asymmetric Two-Zone Workbench */}
-      <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 flex-1 space-y-4">
+      <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 flex-1 space-y-6">
         {error && (
           <div className="rounded border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#B91C1C] flex items-center justify-between">
             <span>{error}</span>
@@ -177,7 +368,7 @@ export default function App() {
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Dominant Left Cartographic Canvas (~58%) */}
-          <div className="lg:col-span-7">
+          <div className="lg:col-span-7 lg:sticky lg:top-20">
             <MapExplorer
               cities={cities}
               barangays={barangays}
@@ -195,12 +386,30 @@ export default function App() {
 
           {/* Structured Right Epidemiological Dossier Rail (~42%) */}
           <div className="lg:col-span-5">
-            <DossierPlaceholders
+            <EpidemiologicalDossier
               prediction={prediction}
               loadingPrediction={loadingPrediction}
+              selectedCityObj={selectedCityObj}
+              selectedBarangayObj={selectedBarangayObj}
+              whatIfDeltas={whatIfDeltas}
+              onChangeWhatIf={setWhatIfDeltas}
+              onRunWhatIf={handleRunWhatIf}
+              onResetWhatIf={handleResetWhatIf}
+              teamsCount={teamsCount}
+              onChangeTeamsCount={setTeamsCount}
+              dispatchData={dispatchData}
+              loadingDispatch={loadingDispatch}
+              onRunDispatch={() => runDispatch(selectedCity, teamsCount)}
+              onExportDispatchCsv={handleExportDispatchCsv}
+              onSelectBarangay={handleSelectBarangay}
+              nearestCityObj={nearestCityObj}
+              onJumpToNearestCity={handleSelectCity}
             />
           </div>
         </div>
+
+        {/* Below-the-Fold System Explanation & Holdout Validation Benchmarks */}
+        <MethodologyAndValidation diagnostics={diagnostics} />
       </main>
     </div>
   );
