@@ -24,3 +24,7 @@ data_local/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
