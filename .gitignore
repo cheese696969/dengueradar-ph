@@ -1,0 +1,26 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+.conda/
+
+# Bytecode
+__pycache__/
+*.py[cod]
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Raw/large local datasets
+data_local/
+*.csv
+*.parquet
+*.geojson
+
+# Allow small sample/schema fixtures in data_samples/
+!data_samples/**
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
